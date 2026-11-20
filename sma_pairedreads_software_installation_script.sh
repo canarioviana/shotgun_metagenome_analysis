@@ -5,7 +5,7 @@
 # This file uses the .sh extension only to enable Bash syntax highlighting in text editors.
 #
 # Author: Marcus Vinicius Canário Viana
-# Date: 07/11/2026
+# Date: 20/11/2026
 # More info: see README.md in the repository
 
 
@@ -398,21 +398,20 @@ conda create -n quast -c bioconda quast -y
 conda create -n salmon -c bioconda -c conda-forge salmon -y
 
 ############################################################
-# SemiBin (tested version: 2.4.1)
+# SemiBin (tested version: 2.6.1)
 # https://github.com/BigDataBiology/SemiBin
 # No support to GPU
 conda create -n semibin -c conda-forge -c bioconda semibin -y
-# OR with support to GPU (tested GPU: RTX 3060 12GB on Ubuntu 24.04.3)
+# OR with support to GPU (tested GPU: RTX 3060 12GB; requires an NVIDIA driver, check with nvidia-smi)
 sudo apt-get purge -y 'nvidia-*'
 sudo apt-get autoremove -y
 ubuntu-drivers devices
 sudo apt-get install nvidia-driver-580 -y
 sudo reboot now
-conda create -n semibin python=3.13 pip -y # SemiBin 2.2.0 supports Python 3.7-3.13
+conda create -n semibin -c conda-forge -c bioconda semibin=2.6.1 pytorch-gpu -y
 conda activate semibin
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu126
 python -c "import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available(), torch.cuda.device_count()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'no GPU')"
-conda install -c conda-forge -c bioconda semibin=2.2.0 -y
+SemiBin2 check_install
 conda deactivate
 
 ############################################################

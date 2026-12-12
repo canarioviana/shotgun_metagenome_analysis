@@ -118,26 +118,27 @@ It also includes detailed instructions for the installation of all necessary sof
     * MMseqs2 -> Pyrodigal -> VFDB (BLASTP)
     * MMseqs2 -> Salmon index
     * MMseqs2 -> Salmon quant
-10) Binning - Single/Multi-sample - Input files
+10) Binning - Contig length filter and assembly distances
     * Seqkit
-    * Seqkit -> SemiBin concatenate_fasta
-    * Seqkit -> SemiBin concatenate_fasta -> Minimap2 index
-    * Seqkit -> SemiBin concatenate_fasta -> Minimap2
-11) Binning - Single/Multi-sample (Self-supervised mode)
-    * SemiBin
-12) Bin quality control and taxonomy
-    * CheckM2
+    * SeqKit -> Mash
+11) Binning - Mapping and binning
+    * Minimap2 index
+    * Minimap2 -> COMEBin + SemiBin 2
+12) Bin refinement
+    * Binette -> contig2bin tables
+    * Binette
+    * Binette -> merge reports
+13) Bin quality filters, taxonomy and clustering
+    * CheckM2 from Binette
     * GUNC
-    * GTDB-Tk
     * QUAST
-13) Bin functional abundance profile
+    * GTDB-Tk
+    * dRep
+14) Bin functional abundance profile
     * Aragorn
     * Pybarrnap
     * Pyrodigal
     * Pyrodigal -> AMRFinderPlus
-    * Pyrodigal -> dbCAN
-    * Pyrodigal -> eggNOG-mapper
     * Pyrodigal -> VFDB (BLASTP)
-14) Bin mobile genetic elements
-    * MOB-suite
-    * VIBRANT
+    * Pyrodigal -> eggNOG-mapper
+    * Pyrodigal -> dbCAN

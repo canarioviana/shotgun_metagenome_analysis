@@ -500,7 +500,7 @@ else
     # Activate Conda environment
     conda activate fastqc
     # Run main software
-    fastqc -t $(nproc --ignore=1) "${reads_files[@]}" -o 2_fastqc
+    fastqc -t $(nproc --ignore=1) "${reads_files[@]}" --outdir 2_fastqc
     # Deactivate Conda environment
     conda deactivate
 
@@ -568,7 +568,7 @@ else
     # Activate Conda environment
     conda activate multiqc
     # Run main software
-    multiqc "${fastqc_zips[@]}" -o 2_fastqc_multiqc
+    multiqc "${fastqc_zips[@]}" --outdir 2_fastqc_multiqc
     # Deactivate Conda environment
     conda deactivate
 
@@ -855,7 +855,7 @@ else
     # Activate Conda environment
     conda activate fastqc
     # Run main software
-    fastqc -t $(nproc --ignore=1) "${reads_files[@]}" -o 4_fastqc
+    fastqc -t $(nproc --ignore=1) "${reads_files[@]}" --outdir 4_fastqc
     # Deactivate Conda environment
     conda deactivate
 
@@ -921,7 +921,7 @@ else
     # Activate Conda environment
     conda activate multiqc
     # Run main software
-    multiqc "${fastqc_zips[@]}" -o 4_fastqc_multiqc
+    multiqc "${fastqc_zips[@]}" --outdir 4_fastqc_multiqc
     # Deactivate Conda environment
     conda deactivate
 
@@ -1448,7 +1448,7 @@ else
     # Activate Conda environment
     conda activate fastqc
     # Run main software
-    fastqc -t $(nproc --ignore=1) "${reads_files[@]}" -o 5_bwa_reads_fastqc
+    fastqc -t $(nproc --ignore=1) "${reads_files[@]}" --outdir 5_bwa_reads_fastqc
     # Deactivate Conda environment
     conda deactivate
 
@@ -1514,7 +1514,7 @@ else
     # Activate Conda environment
     conda activate multiqc
     # Run main software
-    multiqc "${fastqc_zips[@]}" -o 5_bwa_reads_fastqc_multiqc
+    multiqc "${fastqc_zips[@]}" --outdir 5_bwa_reads_fastqc_multiqc
     # Deactivate Conda environment
     conda deactivate
 

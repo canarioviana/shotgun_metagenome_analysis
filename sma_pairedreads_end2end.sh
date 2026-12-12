@@ -52,14 +52,14 @@
 #     * Pyrodigal -> AMRFinderPlus
 #     * Pyrodigal -> dbCAN
 #     * Pyrodigal -> eggNOG-mapper
-#     * Pyrodigal -> VFDB (BLASTP)
+#     * Pyrodigal -> VFDB (diamond)
 # 9) Functional abundance profile of gene catalog
 #     * MMseqs2 input (SeqKit)
 #     * MMseqs2 easy-linclust
 #     * MMseqs2 -> AMRFinderPlus
-#     * MMseqs2 -> dbCAN
+#     * MMseqs2 -> VFDB (diamond)
 #     * MMseqs2 -> eggNOG-mapper
-#     * MMseqs2 -> Pyrodigal -> VFDB (BLASTP)
+#     * MMseqs2 -> dbCAN
 #     * MMseqs2 -> Salmon index
 #     * MMseqs2 -> Salmon quant
 # 10) Binning - Contig length filter and assembly distances
@@ -855,7 +855,7 @@ else
     # Activate Conda environment
     conda activate fastqc
     # Run main software
-    fastqc -t 4 "${reads_files[@]}" -o 4_fastqc
+    fastqc -t $(nproc --ignore=1) "${reads_files[@]}" -o 4_fastqc
     # Deactivate Conda environment
     conda deactivate
 
@@ -1075,7 +1075,6 @@ else
         # Download compressed dehydrated directory. Pass accessions (first column) directly as arguments
         datasets download genome accession \
             $(cut -f1 ref_genomes_ids.tsv) \
-            --assembly-version latest \
             --include genome \
             --dehydrated \
             --filename genome_data.zip
@@ -1331,7 +1330,7 @@ while IFS=$'\t' read -r sample ref_accession ref_name isolation_source others; d
     # Unique temp-file prefix for samtools sort, scoped to this sample.
     sort_tmp_prefix="5_bwa_reads/${sample}_sort_tmp"
     # Remove leftover samtools sort temp files from a previous interrupted run
-    rm -f "${sort_tmp_prefix}".*.ba
+    rm -f "${sort_tmp_prefix}".*.bam
 
     # Run main software (without intermediate files)
     bwa-mem2 mem \
@@ -1345,8 +1344,8 @@ while IFS=$'\t' read -r sample ref_accession ref_name isolation_source others; d
         | tee >(samtools flagstat - > "5_bwa_reads/${sample}_hostfilter_flagstat.txt") \
         | samtools sort -n -T "$sort_tmp_prefix" -@ $(nproc --ignore=1) - \
         | samtools fastq -c 6 \
-        -1 "5_bwa_reads/${sample}_trimmed_nohost_1.fq.gz" \
-        -2 "5_bwa_reads/${sample}_trimmed_nohost_2.fq.gz" \
+        -1 "$r1_output_file" \
+        -2 "$r2_output_file" \
         -0 /dev/null \
         -s /dev/null \
         -@ $(nproc --ignore=1) \
@@ -1355,29 +1354,26 @@ while IFS=$'\t' read -r sample ref_accession ref_name isolation_source others; d
     # Clean up any leftover samtools sort temp files
     rm -f "${sort_tmp_prefix}".*.bam
 
-    # Validate reads files
-    echo "Validating R1 file"
+    # Validate reads files; any failure stops the workflow, so a sample is never silently dropped
+    validation_error=""
     if ! gzip -t "$r1_output_file" 2>> 5_bwa_reads_corrupted.txt; then
-        echo "5) Bwa-mem2 R1 output failed gzip integrity check for sample: $sample" | tee -a 0_workflow_progress.log
-        rm -f "$r1_output_file" "$r2_output_file"
-    fi
-    echo "Validating R2 file"
-    if [ -f "$r2_output_file" ] && ! gzip -t "$r2_output_file" 2>> 5_bwa_reads_corrupted.txt; then
-        echo "5) Bwa-mem2 R2 output failed gzip integrity check for sample: $sample" | tee -a 0_workflow_progress.log
-        rm -f "$r1_output_file" "$r2_output_file"
-    fi
-    if [ -f "$r1_output_file" ] && [ -f "$r2_output_file" ]; then
-        echo "Validating FASTQ content (read counts and quality bytes)"
+        validation_error="R1 failed gzip integrity check"
+    elif ! gzip -t "$r2_output_file" 2>> 5_bwa_reads_corrupted.txt; then
+        validation_error="R2 failed gzip integrity check"
+    else
         r1_lines=$(zcat "$r1_output_file" | wc -l)
         r2_lines=$(zcat "$r2_output_file" | wc -l)
         if [ "$r1_lines" -eq 0 ] || [ $((r1_lines % 4)) -ne 0 ] || [ "$r1_lines" -ne "$r2_lines" ]; then
-            echo "5) Bwa-mem2 output has inconsistent/incomplete read counts for sample: $sample (R1 lines: ${r1_lines}, R2 lines: ${r2_lines}). Removing." | tee -a 0_workflow_progress.log
-            rm -f "$r1_output_file" "$r2_output_file"
+            validation_error="inconsistent read counts (R1 lines: ${r1_lines}, R2 lines: ${r2_lines})"
         elif zcat "$r1_output_file" | awk 'NR%4==0' | LC_ALL=C grep -qP '[^\x21-\x7e]' \
             || zcat "$r2_output_file" | awk 'NR%4==0' | LC_ALL=C grep -qP '[^\x21-\x7e]'; then
-            echo "5) Bwa-mem2 output has invalid quality byte(s) outside the printable ASCII range for sample: $sample. Removing." | tee -a 0_workflow_progress.log
-            rm -f "$r1_output_file" "$r2_output_file"
+            validation_error="invalid quality byte(s) outside the printable ASCII range"
         fi
+    fi
+    if [ -n "$validation_error" ]; then
+        echo "✗ ERROR — ${workflow_step}: ${sample}: ${validation_error}. Output removed; rerun the script." | tee -a 0_workflow_progress.log
+        rm -f "$r1_output_file" "$r2_output_file"
+        exit 1
     fi
 
     # Stop counting the running time
@@ -1452,7 +1448,7 @@ else
     # Activate Conda environment
     conda activate fastqc
     # Run main software
-    fastqc -t 4 "${reads_files[@]}" -o 5_bwa_reads_fastqc
+    fastqc -t $(nproc --ignore=1) "${reads_files[@]}" -o 5_bwa_reads_fastqc
     # Deactivate Conda environment
     conda deactivate
 
@@ -1554,7 +1550,7 @@ running_time=$(printf "%02d:%02d:%02d" "$hours" "$minutes" "$seconds")
 echo -e "■■■  ${workflow_step} finished @ $(date +'%Y-%m-%d %H:%M:%S') — Total: ${running_time} ■■■\n" | tee -a 0_workflow_progress.log
 
 ############################################################
-## 5.3) SeqKit stats
+## 5.6) SeqKit stats
 
 # Avoid literal glob pattern
 shopt -s nullglob
@@ -1634,8 +1630,9 @@ echo "▶▶▶  ${workflow_step} started @ $(date +'%Y-%m-%d %H:%M:%S') ▶▶�
 # Start counting the running time
 start_time=$SECONDS
 
-# Database (full PlusPF ~111 GB; use a capped DB on machines with less RAM)
+# Database
 kraken_db="/db/kraken/k2_pluspf_16_GB_20260626"
+# Use the parameter --memory-mapping in Kraken command line if the DB does not fit in RAM
 
 # Read size
 read_size=150
@@ -1722,7 +1719,6 @@ for r1 in "${r1_files[@]}"; do
     kraken2 \
         --threads "$kraken_threads" \
         --db "$kraken_db" \
-        --memory-mapping \
         --paired "${r1}" "${r2}" \
         --report "${output_file}.tmp" \
         --report-minimizer-data \
@@ -1819,7 +1815,7 @@ echo "▶▶▶  ${workflow_step} started @ $(date +'%Y-%m-%d %H:%M:%S') ▶▶�
 start_time=$SECONDS
 
 # Kraken2 database: must be the SAME database used in step 6.1 (Bracken uses its k-mer distribution)
-kraken_db="/db/kraken/k2_pluspf_20260626"
+kraken_db="/db/kraken/k2_pluspf_16_GB_20260626"
 
 # Read size
 read_size=150
@@ -2788,10 +2784,15 @@ for file in "${fasta_files[@]}"; do
     # Extract sample name
     sample=${filename%_megahit.fasta.gz}
 
-    # Skip sample if BOTH bac and arc output files already exist and look complete
+    # Output files
     bac_output="8_pybarrnap/${sample}_pybarrnap/${sample}_bac_pybarrnap.fasta"
     arc_output="8_pybarrnap/${sample}_pybarrnap/${sample}_arc_pybarrnap.fasta"
-    if [ -s "$bac_output" ] && [ -s "$arc_output" ]; then
+    bac_gff="8_pybarrnap/${sample}_pybarrnap/${sample}_bac_pybarrnap.gff"
+    arc_gff="8_pybarrnap/${sample}_pybarrnap/${sample}_arc_pybarrnap.gff"
+    # Skip sample if BOTH GFF files already exist and are non-empty
+    # (the GFF always has the "##gff-version 3" header, while the FASTA is empty when no rRNA is found,
+    # e.g. no archaeal rRNA in the sample, so checking the FASTA would reprocess the sample on every run)
+    if [ -s "$bac_gff" ] && [ -s "$arc_gff" ]; then
         echo "${workflow_step} output files already exist and are valid for sample: $sample. Skipping sample."
         i=$((i + 1))
         continue
@@ -2812,23 +2813,27 @@ for file in "${fasta_files[@]}"; do
     mkdir -p "8_pybarrnap/${sample}_pybarrnap"
 
     # Run barrnap for bacteria
+    # The GFF is written to a temporary name and renamed only after pybarrnap succeeds,
+    # so an interrupted run never leaves a GFF that looks complete
     zcat "$file" | pybarrnap \
         --threads $(nproc --ignore=1) \
         --quiet \
         --kingdom bac \
         --outseq "$bac_output" \
-        > "8_pybarrnap/${sample}_pybarrnap/${sample}_bac_pybarrnap.gff" \
+        > "${bac_gff}.tmp" \
         2> "8_pybarrnap/${sample}_pybarrnap/${sample}_bac_pybarrnap.log"
+    mv "${bac_gff}.tmp" "$bac_gff"
 
-    # Run barrnap for archea
+    # Run barrnap for archaea
     zcat "$file" | pybarrnap \
         --threads $(nproc --ignore=1) \
         --quiet \
         --kingdom arc \
         --outseq "$arc_output" \
-        > "8_pybarrnap/${sample}_pybarrnap/${sample}_arc_pybarrnap.gff" \
+        > "${arc_gff}.tmp" \
         2> "8_pybarrnap/${sample}_pybarrnap/${sample}_arc_pybarrnap.log"
-
+    mv "${arc_gff}.tmp" "$arc_gff"
+    
     # Stop counting the running time
     loop_elapsed_time=$((SECONDS - $loop_start_time))
     # Calculate the running time
@@ -3943,7 +3948,227 @@ running_time=$(printf "%02d:%02d:%02d" "$hours" "$minutes" "$seconds")
 echo -e "■■■  ${workflow_step} finished @ $(date +'%Y-%m-%d %H:%M:%S') — Total: ${running_time} ■■■\n" | tee -a 0_workflow_progress.log
 
 ############################################################
-## 9.4) MMseqs2 -> dbCAN
+## 9.4) MMseqs2 -> VFDB (diamond)
+
+# Avoid literal glob pattern
+shopt -s nullglob
+
+# Software name for tracking progress in 0_workflow_progress.log
+workflow_step="9) MMseqs2 -> VFDB (diamond)"
+# Update the file 0_workflow_progress.log
+echo "▶▶▶  ${workflow_step} started @ $(date +'%Y-%m-%d %H:%M:%S') ▶▶▶" | tee -a 0_workflow_progress.log
+# Start counting the running time
+start_time=$SECONDS
+
+# Create an output directory
+mkdir -p 9_mmseqs_vfdb
+
+# Track whether this step actually (re)processed any sample
+work_done=false
+
+# Define the single sample name based on the input file
+sample="all_samples_f1_nr"
+
+# Input file
+input_faa="9_mmseqs/${sample}.faa"
+
+# Output files
+header_tsv="9_mmseqs_vfdb/${sample}_vfdb.tsv"
+no_header_tsv="9_mmseqs_vfdb/${sample}_vfdb_no_header.tsv"
+
+# Skip processing if output files already exist and look complete
+# (checked before the input, so a finished step never extracts the gene catalog again)
+if [ -f "$no_header_tsv" ] && [ -s "$header_tsv" ]; then
+    echo "${workflow_step} output file already exists and is valid for sample: $sample ($header_tsv). Skipping Diamond run."
+else
+    if [ -f "$no_header_tsv" ] || [ -f "$header_tsv" ]; then
+        echo "${workflow_step} found incomplete/corrupted output for sample: $sample. Removing partial files and reprocessing."
+        rm -f "$no_header_tsv" "$header_tsv"
+    fi
+
+    # Recover the non-redundant gene catalog from its archive if step 9.8 already deleted 9_mmseqs/
+    # extracted_here=true: the catalog was extracted only for this step and is deleted at the end
+    extracted_here=false
+    if [ ! -s "$input_faa" ]; then
+        echo "${workflow_step}: ${input_faa} not found — attempting to extract it from 9_mmseqs.tar.gz" | tee -a 0_workflow_progress.log
+        if [ -f "9_mmseqs.tar.gz" ]; then
+            tar -xzf 9_mmseqs.tar.gz
+            extracted_here=true
+        fi
+    fi
+    if [ ! -s "$input_faa" ]; then
+        echo "✗ ERROR — ${workflow_step}: ${input_faa} could not be found or recovered. Run the MMseqs2 easy-linclust step first." | tee -a 0_workflow_progress.log
+        exit 1
+    fi
+
+    # Processing will actually happen
+    work_done=true
+
+    # Activate Conda environment
+    conda activate diamond
+    # Run main software
+    diamond \
+        blastp \
+        -p $(nproc --ignore=1) \
+        --id 70 \
+        --query-cover 70 \
+        --evalue 1e-10 \
+        --max-target-seqs 1 \
+        -d /db/vfdb_full/vfdb_full.dmnd \
+        -q "$input_faa" \
+        -o "$no_header_tsv" \
+        -f 6 qseqid sseqid pident qcovhsp evalue bitscore mismatch gapopen qstart qend sstart send stitle
+    # Deactivate Conda environment
+    conda deactivate
+
+    # Insert header
+    awk -F'\t' \
+    'BEGIN{print "qseqid\tsseqid\tpident\tqcovhsp\tevalue\tbitscore\tmismatch\tgapopen\tqstart\tqend\tsstart\tsend\tstitle"} \
+    {print $1 "\t" $2 "\t" $3 "\t" $4 "\t" $5 "\t" $6 "\t" $7 "\t" $8 "\t" $9 "\t" $10 "\t" $11 "\t" $12 "\t" $13}' \
+    "$no_header_tsv" \
+    > "$header_tsv"
+
+    # Delete the catalog extracted only for this step (9_mmseqs.tar.gz keeps the data)
+    if [ "$extracted_here" = true ]; then
+        echo "${workflow_step}: Deleting 9_mmseqs extracted for this step (kept as 9_mmseqs.tar.gz)" | tee -a 0_workflow_progress.log
+        rm -rf 9_mmseqs
+    fi
+fi
+
+# Copy and rename the output file
+cp "$header_tsv" 9_mmseqs_vfdb.tsv
+
+compressed_file="9_mmseqs_vfdb.tar.gz"
+itens_to_compress=(9_mmseqs_vfdb 9_mmseqs_vfdb.tsv)
+
+# Skip recompressing/re-verifying if nothing changed and a valid archive from a previous run already exists
+if [ "$work_done" = false ] && [ -f "$compressed_file" ] && [ -f "${compressed_file}.md5" ] \
+    && md5sum -c "${compressed_file}.md5" >/dev/null 2>&1; then
+    echo "✔  ${workflow_step} already completed successfully (${compressed_file} verified). Skipping compression." | tee -a 0_workflow_progress.log
+else
+    # Compress the output directory
+    echo "${workflow_step}: Compressing output directory" | tee -a 0_workflow_progress.log
+    if ! tar -c --use-compress-program=pigz -f "${compressed_file}" "${itens_to_compress[@]}"; then
+        echo "✗  ERROR: ${compressed_file}: FAILED to create archive" | tee -a 0_workflow_progress.log
+        exit 1
+    fi
+    # Generate checksum file of compressed directory file
+    md5sum "${compressed_file}" > "${compressed_file}".md5
+    # Check file integrity
+    echo "${workflow_step}: Checking file integrity" | tee -a 0_workflow_progress.log
+    if ! md5sum -c "${compressed_file}".md5 | tee -a 0_workflow_progress.log; then
+        echo "✗  ERROR: ${compressed_file}: integrity check failed" | tee -a 0_workflow_progress.log
+        exit 1
+    fi
+fi
+
+# Stop counting the running time
+elapsed_time=$((SECONDS - $start_time))
+# Calculate the running time
+hours=$((elapsed_time / 3600))
+minutes=$(((elapsed_time % 3600) / 60))
+seconds=$((elapsed_time % 60))
+running_time=$(printf "%02d:%02d:%02d" "$hours" "$minutes" "$seconds")
+# Update the file 0_workflow_progress.log
+echo -e "■■■  ${workflow_step} finished @ $(date +'%Y-%m-%d %H:%M:%S') — Total: ${running_time} ■■■\n" | tee -a 0_workflow_progress.log
+
+############################################################
+##  9.5) MMseqs2 -> eggNOG-mapper
+
+# Avoid literal glob pattern
+shopt -s nullglob
+
+# Software name for tracking progress in 0_workflow_progress.log
+workflow_step="9) MMseqs2 -> eggNOG-mapper"
+# Update the file 0_workflow_progress.log
+echo "▶▶▶  ${workflow_step} started @ $(date +'%Y-%m-%d %H:%M:%S') ▶▶▶" | tee -a 0_workflow_progress.log
+# Start counting the running time
+start_time=$SECONDS
+
+# Skip if this step already completed successfully (final archive present and valid)
+if [ -f "9_mmseqs_emapper.tar.gz" ] && [ -f "9_mmseqs_emapper.tar.gz.md5" ] && md5sum -c "9_mmseqs_emapper.tar.gz.md5" >/dev/null 2>&1; then
+    echo "✔  ${workflow_step} already completed successfully (9_mmseqs_emapper.tar.gz verified). Skipping step." | tee -a 0_workflow_progress.log
+else
+    # A previous interrupted run may have left a partial directory or archive; wipe and redo,
+    # since this is a single call with no reliable partial resume.
+    if [ -d "9_mmseqs_emapper" ]; then
+        echo "${workflow_step}: Found incomplete 9_mmseqs_emapper directory from a previous interrupted run. Removing it to start fresh." | tee -a 0_workflow_progress.log
+        rm -rf "9_mmseqs_emapper"
+    fi
+    rm -f "9_mmseqs_emapper.tar.gz" "9_mmseqs_emapper.tar.gz.md5"
+
+    # Create an output directory
+    mkdir -p 9_mmseqs_emapper
+
+    # Recover the raw non-redundant gene catalog protein file from its archive if a previous
+    # successful run already deleted 9_mmseqs/ at the end of step 9
+    if [ ! -s "9_mmseqs/all_samples_f1_nr.faa" ]; then
+        echo "${workflow_step}: 9_mmseqs/all_samples_f1_nr.faa not found — attempting to extract it from 9_mmseqs.tar.gz" | tee -a 0_workflow_progress.log
+        if [ -f "9_mmseqs.tar.gz" ]; then
+            tar -xzf 9_mmseqs.tar.gz
+        fi
+        if [ ! -s "9_mmseqs/all_samples_f1_nr.faa" ]; then
+            echo "✗  ${workflow_step}: 9_mmseqs/all_samples_f1_nr.faa could not be found or recovered. Run the MMseqs2 easy-linclust step first." | tee -a 0_workflow_progress.log
+            exit 1
+        fi
+    fi
+
+    # Activate Conda environment
+    conda activate eggnog-mapper
+    # Run main software
+    emapper.py \
+        --cpu $(nproc --ignore=1) \
+        -i 9_mmseqs/all_samples_f1_nr.faa \
+        --output all_samples_f1_nr \
+        --output_dir 9_mmseqs_emapper
+    # Deactivate Conda environment
+    conda deactivate
+
+    # Create result table without comments
+    grep -v '^##' 9_mmseqs_emapper/all_samples_f1_nr.emapper.annotations \
+        > 9_mmseqs_emapper/all_samples_f1_nr_emapper.tsv
+
+    # Create a table of results comments
+    grep '^##' 9_mmseqs_emapper/all_samples_f1_nr.emapper.annotations \
+        > 9_mmseqs_emapper/all_samples_f1_nr_emapper_comments.tsv
+
+    # Delete original table
+    rm 9_mmseqs_emapper/all_samples_f1_nr.emapper.annotations
+
+    # Compress files
+    find 9_mmseqs_emapper/ -maxdepth 1 -type f ! -name '*.gz' -print0 | \
+        xargs -0 pigz -p $(nproc --ignore=1)
+
+    # Compress the output directory
+    compressed_file="9_mmseqs_emapper.tar.gz"
+    itens_to_compress=(9_mmseqs_emapper)
+    echo "${workflow_step}: Compressing output directory" | tee -a 0_workflow_progress.log
+    if ! tar -c --use-compress-program=pigz -f "${compressed_file}" "${itens_to_compress[@]}"; then
+        echo "✗  ERROR: ${compressed_file}: FAILED to create archive" | tee -a 0_workflow_progress.log
+        exit 1
+    fi
+    # Generate checksum file of compressed directory file
+    md5sum "${compressed_file}" > "${compressed_file}".md5
+    # Check file integrity
+    echo "${workflow_step}: Checking file integrity" | tee -a 0_workflow_progress.log
+    if ! md5sum -c "${compressed_file}".md5 | tee -a 0_workflow_progress.log; then
+        echo "✗  ERROR: ${compressed_file}: integrity check failed" | tee -a 0_workflow_progress.log
+        exit 1
+    fi
+fi
+
+# Stop counting the running time
+elapsed_time=$((SECONDS - $start_time))
+# Calculate the running time
+hours=$((elapsed_time / 3600))
+minutes=$(((elapsed_time % 3600) / 60))
+seconds=$((elapsed_time % 60))
+running_time=$(printf "%02d:%02d:%02d" "$hours" "$minutes" "$seconds")
+# Update the file 0_workflow_progress.log
+echo -e "■■■  ${workflow_step} finished @ $(date +'%Y-%m-%d %H:%M:%S') — Total: ${running_time} ■■■\n" | tee -a 0_workflow_progress.log
+
+############################################################
+## 9.6) MMseqs2 -> dbCAN
 
 # Avoid literal glob pattern
 shopt -s nullglob
@@ -4081,215 +4306,6 @@ else
     # Compress the output directory
     compressed_file="9_mmseqs_dbcan.tar.gz"
     itens_to_compress=(9_mmseqs_dbcan)
-    echo "${workflow_step}: Compressing output directory" | tee -a 0_workflow_progress.log
-    if ! tar -c --use-compress-program=pigz -f "${compressed_file}" "${itens_to_compress[@]}"; then
-        echo "✗  ERROR: ${compressed_file}: FAILED to create archive" | tee -a 0_workflow_progress.log
-        exit 1
-    fi
-    # Generate checksum file of compressed directory file
-    md5sum "${compressed_file}" > "${compressed_file}".md5
-    # Check file integrity
-    echo "${workflow_step}: Checking file integrity" | tee -a 0_workflow_progress.log
-    if ! md5sum -c "${compressed_file}".md5 | tee -a 0_workflow_progress.log; then
-        echo "✗  ERROR: ${compressed_file}: integrity check failed" | tee -a 0_workflow_progress.log
-        exit 1
-    fi
-fi
-
-# Stop counting the running time
-elapsed_time=$((SECONDS - $start_time))
-# Calculate the running time
-hours=$((elapsed_time / 3600))
-minutes=$(((elapsed_time % 3600) / 60))
-seconds=$((elapsed_time % 60))
-running_time=$(printf "%02d:%02d:%02d" "$hours" "$minutes" "$seconds")
-# Update the file 0_workflow_progress.log
-echo -e "■■■  ${workflow_step} finished @ $(date +'%Y-%m-%d %H:%M:%S') — Total: ${running_time} ■■■\n" | tee -a 0_workflow_progress.log
-
-############################################################
-##  9.5) MMseqs2 -> eggNOG-mapper
-
-# Avoid literal glob pattern
-shopt -s nullglob
-
-# Software name for tracking progress in 0_workflow_progress.log
-workflow_step="9) MMseqs2 -> eggNOG-mapper"
-# Update the file 0_workflow_progress.log
-echo "▶▶▶  ${workflow_step} started @ $(date +'%Y-%m-%d %H:%M:%S') ▶▶▶" | tee -a 0_workflow_progress.log
-# Start counting the running time
-start_time=$SECONDS
-
-# Skip if this step already completed successfully (final archive present and valid)
-if [ -f "9_mmseqs_emapper.tar.gz" ] && [ -f "9_mmseqs_emapper.tar.gz.md5" ] && md5sum -c "9_mmseqs_emapper.tar.gz.md5" >/dev/null 2>&1; then
-    echo "✔  ${workflow_step} already completed successfully (9_mmseqs_emapper.tar.gz verified). Skipping step." | tee -a 0_workflow_progress.log
-else
-    # A previous interrupted run may have left a partial directory or archive; wipe and redo,
-    # since this is a single call with no reliable partial resume.
-    if [ -d "9_mmseqs_emapper" ]; then
-        echo "${workflow_step}: Found incomplete 9_mmseqs_emapper directory from a previous interrupted run. Removing it to start fresh." | tee -a 0_workflow_progress.log
-        rm -rf "9_mmseqs_emapper"
-    fi
-    rm -f "9_mmseqs_emapper.tar.gz" "9_mmseqs_emapper.tar.gz.md5"
-
-    # Create an output directory
-    mkdir -p 9_mmseqs_emapper
-
-    # Recover the raw non-redundant gene catalog protein file from its archive if a previous
-    # successful run already deleted 9_mmseqs/ at the end of step 9
-    if [ ! -s "9_mmseqs/all_samples_f1_nr.faa" ]; then
-        echo "${workflow_step}: 9_mmseqs/all_samples_f1_nr.faa not found — attempting to extract it from 9_mmseqs.tar.gz" | tee -a 0_workflow_progress.log
-        if [ -f "9_mmseqs.tar.gz" ]; then
-            tar -xzf 9_mmseqs.tar.gz
-        fi
-        if [ ! -s "9_mmseqs/all_samples_f1_nr.faa" ]; then
-            echo "✗  ${workflow_step}: 9_mmseqs/all_samples_f1_nr.faa could not be found or recovered. Run the MMseqs2 easy-linclust step first." | tee -a 0_workflow_progress.log
-            exit 1
-        fi
-    fi
-
-    # Activate Conda environment
-    conda activate eggnog-mapper
-    # Run main software
-    emapper.py \
-        --cpu $(nproc --ignore=1) \
-        -i 9_mmseqs/all_samples_f1_nr.faa \
-        --output all_samples_f1_nr \
-        --output_dir 9_mmseqs_emapper
-    # Deactivate Conda environment
-    conda deactivate
-
-    # Create result table without comments
-    grep -v '^##' 9_mmseqs_emapper/all_samples_f1_nr.emapper.annotations \
-        > 9_mmseqs_emapper/all_samples_f1_nr_emapper.tsv
-
-    # Create a table of results comments
-    grep '^##' 9_mmseqs_emapper/all_samples_f1_nr.emapper.annotations \
-        > 9_mmseqs_emapper/all_samples_f1_nr_emapper_comments.tsv
-
-    # Delete original table
-    rm 9_mmseqs_emapper/all_samples_f1_nr.emapper.annotations
-
-    # Compress files
-    find 9_mmseqs_emapper/ -maxdepth 1 -type f ! -name '*.gz' -print0 | \
-        xargs -0 pigz -p $(nproc --ignore=1)
-
-    # Compress the output directory
-    compressed_file="9_mmseqs_emapper.tar.gz"
-    itens_to_compress=(9_mmseqs_emapper)
-    echo "${workflow_step}: Compressing output directory" | tee -a 0_workflow_progress.log
-    if ! tar -c --use-compress-program=pigz -f "${compressed_file}" "${itens_to_compress[@]}"; then
-        echo "✗  ERROR: ${compressed_file}: FAILED to create archive" | tee -a 0_workflow_progress.log
-        exit 1
-    fi
-    # Generate checksum file of compressed directory file
-    md5sum "${compressed_file}" > "${compressed_file}".md5
-    # Check file integrity
-    echo "${workflow_step}: Checking file integrity" | tee -a 0_workflow_progress.log
-    if ! md5sum -c "${compressed_file}".md5 | tee -a 0_workflow_progress.log; then
-        echo "✗  ERROR: ${compressed_file}: integrity check failed" | tee -a 0_workflow_progress.log
-        exit 1
-    fi
-fi
-
-# Stop counting the running time
-elapsed_time=$((SECONDS - $start_time))
-# Calculate the running time
-hours=$((elapsed_time / 3600))
-minutes=$(((elapsed_time % 3600) / 60))
-seconds=$((elapsed_time % 60))
-running_time=$(printf "%02d:%02d:%02d" "$hours" "$minutes" "$seconds")
-# Update the file 0_workflow_progress.log
-echo -e "■■■  ${workflow_step} finished @ $(date +'%Y-%m-%d %H:%M:%S') — Total: ${running_time} ■■■\n" | tee -a 0_workflow_progress.log
-
-############################################################
-## 9.6) MMseqs2 -> VFDB (diamond)
-
-# Avoid literal glob pattern
-shopt -s nullglob
-
-# Software name for tracking progress in 0_workflow_progress.log
-workflow_step="9) MMseqs2 -> VFDB (diamond)"
-# Update the file 0_workflow_progress.log
-echo "▶▶▶  ${workflow_step} started @ $(date +'%Y-%m-%d %H:%M:%S') ▶▶▶" | tee -a 0_workflow_progress.log
-# Start counting the running time
-start_time=$SECONDS
-
-# Create an output directory
-mkdir -p 9_mmseqs_vfdb
-
-# Track whether this step actually (re)processed any sample
-work_done=false
-
-# Define the single sample name based on the input file
-sample="all_samples_f1_nr"
-
-# Input file
-input_faa="9_mmseqs/${sample}.faa"
-
-# Recover the raw non-redundant gene catalog protein file from its archive if a previous
-# successful run already deleted 9_mmseqs/ at the end of step 9
-if [ ! -s "$input_faa" ]; then
-    echo "${workflow_step}: ${input_faa} not found — attempting to extract it from 9_mmseqs.tar.gz" | tee -a 0_workflow_progress.log
-    if [ -f "9_mmseqs.tar.gz" ]; then
-        tar -xzf 9_mmseqs.tar.gz
-    fi
-fi
-
-if [ ! -s "$input_faa" ]; then
-    echo "✗  ${workflow_step}: No input found matching ${input_faa}. Check that the previous step completed successfully." | tee -a 0_workflow_progress.log
-    exit 1
-fi
-
-# Output files
-header_tsv="9_mmseqs_vfdb/${sample}_vfdb.tsv"
-no_header_tsv="9_mmseqs_vfdb/${sample}_vfdb_no_header.tsv"
-
-# Activate Conda environment
-conda activate diamond
-# Skip processing if output files already exist and look complete.
-if [ -f "$no_header_tsv" ] && [ -s "$header_tsv" ]; then
-    echo "${workflow_step} output file already exists and is valid for sample: $sample ($header_tsv). Skipping Diamond run."
-else
-    if [ -f "$no_header_tsv" ] || [ -f "$header_tsv" ]; then
-        echo "${workflow_step} found incomplete/corrupted output for sample: $sample. Removing partial files and reprocessing."
-        rm -f "$no_header_tsv" "$header_tsv"
-    fi
-    # Processing will actually happen
-    work_done=true
-    # Run main software
-    diamond \
-        blastp \
-        -p $(nproc --ignore=1) \
-        --id 70 \
-        --query-cover 70 \
-        --evalue 1e-10 \
-        --max-target-seqs 1 \
-        -d /db/vfdb_full/vfdb_full.dmnd \
-        -q "$input_faa" \
-        -o "$no_header_tsv" \
-        -f 6 qseqid sseqid pident qcovhsp evalue bitscore mismatch gapopen qstart qend sstart send stitle
-    # Insert header
-    awk -F'\t' \
-    'BEGIN{print "qseqid\tsseqid\tpident\tqcovhsp\tevalue\tbitscore\tmismatch\tgapopen\tqstart\tqend\tsstart\tsend\tstitle"} \
-    {print $1 "\t" $2 "\t" $3 "\t" $4 "\t" $5 "\t" $6 "\t" $7 "\t" $8 "\t" $9 "\t" $10 "\t" $11 "\t" $12 "\t" $13}' \
-    "$no_header_tsv" \
-    > "$header_tsv"
-fi
-# Deactivate Conda environment
-conda deactivate
-
-# Copy and rename the output file
-cp "$header_tsv" 9_mmseqs_vfdb.tsv
-
-compressed_file="9_mmseqs_vfdb.tar.gz"
-itens_to_compress=(9_mmseqs_vfdb 9_mmseqs_vfdb.tsv)
-
-# Skip recompressing/re-verifying if nothing changed and a valid archive from a previous run already exists
-if [ "$work_done" = false ] && [ -f "$compressed_file" ] && [ -f "${compressed_file}.md5" ] \
-    && md5sum -c "${compressed_file}.md5" >/dev/null 2>&1; then
-    echo "✔  ${workflow_step} already completed successfully (${compressed_file} verified). Skipping compression." | tee -a 0_workflow_progress.log
-else
-    # Compress the output directory
     echo "${workflow_step}: Compressing output directory" | tee -a 0_workflow_progress.log
     if ! tar -c --use-compress-program=pigz -f "${compressed_file}" "${itens_to_compress[@]}"; then
         echo "✗  ERROR: ${compressed_file}: FAILED to create archive" | tee -a 0_workflow_progress.log
@@ -5084,7 +5100,7 @@ for sample in "${samples[@]}"; do
     for cov_record in "${comebin_dir}/${sample}_coverage_samples.txt" "${semibin_dir}/${sample}_coverage_samples.txt"; do
         previous_cov=$(paste -sd, "$cov_record" 2>/dev/null || true)
         if [ -n "$previous_cov" ] && [ "$previous_cov" != "$current_cov" ]; then
-            echo "⚠️ WARNING — ${workflow_step}: ${cov_record} lists coverage samples [${previous_cov}], current selection is [${current_cov}]. Delete $(dirname "$cov_record") to rebin." | tee -a 0_workflow_progress.log
+            echo "⚠️ WARNING — ${workflow_step}: ${cov_record} lists coverage samples [${previous_cov}], current selection is [${current_cov}]. Delete $(dirname "$cov_record") to rebin, and also 12_binette_tables/${sample}_*.tsv, 12_binette_reports/${sample}_binette and 12_binette_bins/${sample}_binette so that Binette uses the new bins." | tee -a 0_workflow_progress.log
         fi
     done
 
@@ -5166,14 +5182,15 @@ for sample in "${samples[@]}"; do
             rm -f "${stale_tmp[@]}"
         fi
 
-        # Locate the host-free reads of this read set (exactly one pair expected)
-        r1_files=(5_bwa_reads/"${reads}"[^0-9]*_1.fq.gz)
-        r2_files=(5_bwa_reads/"${reads}"[^0-9]*_2.fq.gz)
-        if [ ${#r1_files[@]} -ne 1 ] || [ ${#r2_files[@]} -ne 1 ]; then
-            echo "✗ ERROR — ${workflow_step}: expected 1 read pair for sample ${reads} in 5_bwa_reads/, found ${#r1_files[@]} R1 and ${#r2_files[@]} R2." | tee -a 0_workflow_progress.log
+        # Locate the host-free reads of this read set (written by step 5.3 for every sample,
+        # as files for host-associated samples or as links to the fastp reads otherwise)
+        r1_files=(5_bwa_reads/"${reads}"_trimmed_nohost_1.fq.gz)
+        r2_files=(5_bwa_reads/"${reads}"_trimmed_nohost_2.fq.gz)
+        if [ ! -f "${r1_files[0]}" ] || [ ! -f "${r2_files[0]}" ]; then
+            echo "✗ ERROR — ${workflow_step}: read pair of sample ${reads} not found (expected ${r1_files[0]} and ${r2_files[0]})." | tee -a 0_workflow_progress.log
             exit 1
         fi
-
+        
         # Inform current pair
         echo "▶  Minimap2 — Mapping reads ${reads} → assembly ${sample} @ $(date +'%Y-%m-%d %H:%M:%S')" | tee -a 0_workflow_progress.log
         map_start_time=$SECONDS
@@ -5633,13 +5650,14 @@ for sample in $samples; do
         continue
     fi
 
-    # Assembly ([^0-9] avoids NHP1 matching NHP10; works with or without _trimmed_nohost)
-    contigs=$(find 10_seqkit/ -maxdepth 1 -name "${sample}[^0-9]*megahit_filtered.fasta.gz" | head -n 1)
-    if [ -z "$contigs" ]; then
-        echo "⚠️  WARNING — ${workflow_step}: assembly of ${sample} not found in 10_seqkit/. Skipping sample." | tee -a 0_workflow_progress.log
-        i=$((i + 1))
-        continue
+    # Assembly of this sample (same pattern as steps 10.2, 11.1 and 11.2: "_" right after the sample name,
+    # so NHP1 does not match NHP10 or NHP1ds; works with or without _trimmed_nohost)
+    assembly_files=(10_seqkit/"${sample}"_*megahit_filtered.fasta.gz)
+    if [ ${#assembly_files[@]} -ne 1 ]; then
+        echo "✗ ERROR — ${workflow_step}: expected 1 filtered assembly for sample ${sample} in 10_seqkit/, found ${#assembly_files[@]}." | tee -a 0_workflow_progress.log
+        exit 1
     fi
+    contigs="${assembly_files[0]}"
 
     # Tables available for this sample
     tables=""
@@ -5769,21 +5787,27 @@ awk -F'\t' -v OFS='\t' '
 
 echo "${workflow_step}: ${report_count} reports merged -> ${merged}" | tee -a 0_workflow_progress.log
 
-# Bins passing the project filter (completeness >= 70, contamination <= 5), by source:
-# original SemiBin2 bin, original COMEBin bin, or new bin built by Binette
-# (is_original / original_name columns; original names start with "semibin_" or "comebin_")
-awk -F'\t' '
+# Bins passing the project filter, by source: original SemiBin2 bin, original COMEBin bin,
+# or new bin built by Binette (is_original / original_name columns; original names start with "semibin_" or "comebin_")
+# Same thresholds as step 13.1, so the total here matches 13_checkm2_passed.txt (change both together)
+min_completeness=70
+max_contamination=5
+# Quality score = completeness - 5 x contamination (Parks et al. 2017)
+min_quality_score=50
+min_n50=5000
+awk -F'\t' -v c="$min_completeness" -v x="$max_contamination" -v q="$min_quality_score" -v n50="$min_n50" '
     NR == 1 {for (k = 1; k <= NF; k++) col[$k] = k; next}
     {
         if ($col["is_original"] == "True") {source = $col["original_name"]; sub(/_.*/, "", source)}
         else source = "binette_new"
         all[source]++
-        if ($col["completeness"] >= 70 && $col["contamination"] <= 5) {pass[source]++; n++}
+        if ($col["completeness"] >= c && $col["contamination"] <= x \
+            && $col["completeness"] - 5 * $col["contamination"] >= q && $col["N50"] >= n50) {pass[source]++; n++}
     }
     END {
-        print "source\tfinal_bins\tC>=70_Ct<=5"
+        print "source\tfinal_bins\tpassed_filter"
         for (s in all) print s "\t" all[s] "\t" pass[s] + 0
-        print "Total bins with completeness >= 70 and contamination <= 5: " n + 0
+        print "Total bins passing the filter (completeness >= " c ", contamination <= " x ", quality score >= " q ", N50 >= " n50 "): " n + 0
     }
 ' "$merged" | tee -a 0_workflow_progress.log
 
@@ -6929,23 +6953,26 @@ else
             fi
 
             # Run barrnap for bacteria
+            # The GFF is written to a temporary name and renamed only after pybarrnap succeeds,
+            # so an interrupted run never leaves a GFF that looks complete
             zcat "$file" | pybarrnap \
                 --threads $(nproc --ignore=1) \
                 --quiet \
                 --kingdom bac \
                 -o "$bac_output" \
-                > "$bac_gff" \
+                > "${bac_gff}.tmp" \
                 2> "14_pybarrnap/${sample}_pybarrnap/${prefix}_bac_pybarrnap.log"
+            mv "${bac_gff}.tmp" "$bac_gff"
 
-            # Run the program for archaea
+            # Run barrnap for archaea
             zcat "$file" | pybarrnap \
                 --threads $(nproc --ignore=1) \
                 --quiet \
                 --kingdom arc \
                 -o "$arc_output" \
-                > "$arc_gff" \
+                > "${arc_gff}.tmp" \
                 2> "14_pybarrnap/${sample}_pybarrnap/${prefix}_arc_pybarrnap.log"
-
+            mv "${arc_gff}.tmp" "$arc_gff"
         done
 
         # Stop counting the running time

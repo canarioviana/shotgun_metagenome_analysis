@@ -205,6 +205,11 @@ echo $CHECKM2DB
 conda deactivate
 
 ############################################################
+# COMEBin (tested version: 1.1.0)
+# https://github.com/ziyewang/COMEBin
+conda create -n comebin comebin pytorch-gpu cuda-version=13.0 --channel conda-forge --channel bioconda --strict-channel-priority -y
+
+############################################################
 # dbCAN (tested version: 5.2.1)
 # https://github.com/bcb-unl/run_dbcan
 conda create -n dbcan -c bioconda -c conda-forge dbcan -y
@@ -218,6 +223,11 @@ cd /db/dbcan
 for file in *.hmm; do
 	hmmpress $file
 done
+
+############################################################
+# dRep (tested version: 3.6.1)
+# https://github.com/MrOlm/drep
+conda create -n drep -c bioconda drep -y
 
 ############################################################
 # Diamond (tested version: 2.2.8)

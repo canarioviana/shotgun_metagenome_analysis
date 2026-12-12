@@ -3,7 +3,7 @@
 # Script for shotgun metagenomic analysis
 # This script is under development
 # Author: Marcus V. C. Viana
-# Date: 09/12/2026
+# Date: 12/12/2026
 #
 # AI assistance: The code was iteratively improved and substantially rewritten
 #   with Claude (Anthropic, Claude Opus 5.5, https://claude.ai).
